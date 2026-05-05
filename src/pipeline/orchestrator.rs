@@ -232,6 +232,8 @@ fn handle_failure(
             at: Utc::now(),
         },
     )?;
+    let stage_ids: Vec<&str> = ctx.stages.iter().map(|s| s.id.as_str()).collect();
+    feedback::rewrite_workspace_lessons(&ctx.workspace, &ctx.run_dir, &stage_ids)?;
 
     match decide_after_failure(attempt, stage.max_retries, stage.failure_policy) {
         FailureAction::Retry => Ok(ControlFlow::Continue(())),
