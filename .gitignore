@@ -1,0 +1,14 @@
+# Rust
+target/
+Cargo.lock
+**/*.rs.bk
+
+# ralphlike runtime
+runs/
+
+# Editor / tooling
+.idea/
+.vscode/
+.serena/
+*.swp
+.DS_Store

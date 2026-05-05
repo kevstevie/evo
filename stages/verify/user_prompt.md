@@ -1,0 +1,1 @@
+Detect the project stack from configuration files. Run Build, Tests, Lint, and Type Check per the table in the system prompt. Paste literal command output for each. Write `artifacts/verify_report.md` per the required structure. Do NOT modify any source. Any FAIL means rollback.

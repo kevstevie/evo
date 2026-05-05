@@ -1,0 +1,1 @@
+Read `artifacts/spec.md`, `artifacts/plan.md`, `artifacts/test_plan.md`. Implement code in `src/` (or wherever the plan's File Structure dictates) so that every test in `tests/` passes. Run the test command iteratively. Once all green, write `artifacts/implement_log.md` per the system prompt's structure with the final test output pasted in.

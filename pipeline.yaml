@@ -1,0 +1,31 @@
+name: standard-7-stage
+description: |
+  Default 7-stage pipeline: requirement → spec → plan → test → implement → verify → review.
+  Each stage has a hard gate (artifact + dynamic verification). On failure: 3x retry, then
+  rollback to the prior stage (review escalates to human instead).
+
+  Per-stage model assignments (set in stages/<id>/stage.yaml):
+    requirement, spec, plan, review → opus  (deep thinking)
+    test, implement                  → sonnet (coding work)
+    verify                           → haiku (mechanical checks)
+
+stages:
+  - requirement
+  - spec
+  - plan
+  - test
+  - implement
+  - verify
+  - review
+
+defaults:
+  max_retries: 3
+  model: sonnet
+  failure_policy: retry_then_rollback
+  # Required for non-interactive runs: claude would otherwise prompt for tool
+  # permissions and block forever. The worktree is isolated per run, so the
+  # blast radius is contained to runs/<uuid>/workspace.
+  permission_mode: bypassPermissions
+
+runs_dir: runs
+stages_dir: stages

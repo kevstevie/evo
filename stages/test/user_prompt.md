@@ -1,0 +1,1 @@
+Read `artifacts/spec.md`, `artifacts/plan.md`, and `artifacts/requirement.md`. Pick the test framework appropriate for the chosen stack (per the plan). Scaffold the project if needed. Write failing tests covering every AC-N. Confirm RED by running the test command and pasting the output into `artifacts/test_plan.md`. Do NOT implement anything beyond stubs needed to compile.

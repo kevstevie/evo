@@ -1,0 +1,15 @@
+id: implement
+description: "Write the minimal implementation that turns the failing tests GREEN. No new tests, no scope creep."
+model: sonnet
+max_retries: 5
+failure_policy: retry_then_rollback
+allowed_tools:
+  - Read
+  - Write
+  - Edit
+  - Glob
+  - Grep
+  - Bash
+required_artifacts:
+  - artifacts/implement_log.md
+gate_script: gate.sh

@@ -1,0 +1,1 @@
+Read `artifacts/spec.md` and `artifacts/requirement.md`. Scan the workspace for any existing code that should be reused. Produce `artifacts/plan.md` per the system prompt's structure. Every AC-N from requirement.md must be referenced by at least one task.

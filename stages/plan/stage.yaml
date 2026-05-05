@@ -1,0 +1,14 @@
+id: plan
+description: "Decompose the spec into an ordered task list with file structure, library choices, and risks."
+model: opus
+max_retries: 3
+failure_policy: retry_then_rollback
+allowed_tools:
+  - Read
+  - Write
+  - Edit
+  - Glob
+  - Grep
+required_artifacts:
+  - artifacts/plan.md
+gate_script: gate.sh

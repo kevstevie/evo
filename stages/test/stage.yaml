@@ -1,0 +1,16 @@
+id: test
+description: "Write failing tests (TDD RED) for every Acceptance Criteria. Implementation comes in the next stage."
+model: sonnet
+max_retries: 3
+failure_policy: retry_then_rollback
+allowed_tools:
+  - Read
+  - Write
+  - Edit
+  - Glob
+  - Grep
+  - Bash
+required_artifacts:
+  - artifacts/test_plan.md
+  - tests/
+gate_script: gate.sh

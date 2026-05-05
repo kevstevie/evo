@@ -1,0 +1,16 @@
+id: review
+description: "Final code review: security, quality, AC coverage. Read-only — issues are reported, not fixed."
+model: opus
+max_retries: 2
+failure_policy: retry_then_escalate
+allowed_tools:
+  - Read
+  - Glob
+  - Grep
+  - Bash
+disallowed_tools:
+  - Write
+  - Edit
+required_artifacts:
+  - artifacts/review.md
+gate_script: gate.sh
