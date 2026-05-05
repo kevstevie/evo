@@ -78,11 +78,23 @@ impl PipelineConfig {
     /// Resolve `stages_dir` relative to the pipeline.yaml's parent so the
     /// pipeline is portable to any invocation cwd. `runs_dir` stays relative
     /// to the cwd (output goes where the user invokes from).
+    ///
+    /// `Path::new("pipeline.yaml").parent()` is `Some("")`, which `join()`
+    /// silently keeps as a relative path — that breaks downstream code that
+    /// `cd`s into the worktree (e.g. gate scripts can no longer find
+    /// `stages/<id>/gate.sh`). We canonicalize first so a bare filename
+    /// always resolves to an absolute base.
     fn resolve_paths(&mut self, pipeline_path: &Path) {
-        if self.stages_dir.is_relative() {
-            if let Some(parent) = pipeline_path.parent() {
-                self.stages_dir = parent.join(&self.stages_dir);
-            }
+        if !self.stages_dir.is_relative() {
+            return;
+        }
+        let base = pipeline_path
+            .canonicalize()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| std::env::current_dir().ok());
+        if let Some(base) = base {
+            self.stages_dir = base.join(&self.stages_dir);
         }
     }
 
