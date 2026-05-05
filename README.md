@@ -2,11 +2,15 @@
 
 파이프라인 기반 Claude Code 하네스. 7단계(요구사항 → 명세 → 계획 → 테스트 → 구현 → 검증 → 리뷰)를 순차 강제하며, 각 단계의 종료 조건을 LLM 외부 게이트(아티팩트 + bash 스크립트)로 검증한다. ralph 루프의 자율성에 결정론적 게이트를 결합한 구조.
 
-## 빌드
+## 빌드 / 설치
 
 ```bash
+# 빌드만 (target/release/evo에 산출 — 명령어 이름은 evo)
 cargo build --release
-# 결과물: target/release/ralphlike
+
+# PATH에 설치 (~/.cargo/bin이 PATH에 없으면 --root로 위치 지정)
+cargo install --path .
+cargo install --path . --root ~/.local       # ~/.local/bin/evo
 ```
 
 요구사항: Rust 1.94+, `claude` CLI (Pro/Max 구독 또는 API key), `git`, `bash`.
@@ -17,17 +21,10 @@ cargo build --release
 # 1. 작업할 빈 git repo 준비 (worktree 격리에 필요)
 mkdir my-feature && cd my-feature && git init && git commit --allow-empty -m init
 
-# 2. 요구사항을 한 파일로
-cat > req.md <<'EOF'
-Build a Python CLI that converts CSV to JSON.
-Single arg = input file path. Output to stdout.
-EOF
-
-# 3. 실행
-/path/to/ralphlike \
-  --pipeline /path/to/ralphlike/pipeline.yaml \
-  --repo . \
-  run --requirement-file req.md
+# 2. 실행 (셋 중 아무거나)
+evo run "Build a Python CLI that converts CSV to JSON"   # positional
+echo "Build a CLI..." | evo run                          # stdin
+evo run -f req.md                                        # file (multi-line)
 ```
 
 실행 결과는 `runs/<uuid>/workspace/`에 git worktree로 격리된다 (성공 시 보존, 실패 시 자동 삭제).
@@ -35,11 +32,14 @@ EOF
 ## 명령어
 
 ```bash
-ralphlike show                       # 파이프라인 + stage 설정 출력
-ralphlike run --requirement "..."    # 인라인 요구사항으로 실행
-ralphlike run --requirement-file req.md
-ralphlike resume <run_id>            # 중단된 실행 재개
+evo show                                 # 파이프라인 + stage 설정 출력
+evo run "<requirement text>"             # positional 텍스트
+echo "<requirement>" | evo run           # 파이프 stdin
+evo run -f req.md                        # 파일 (긴 multi-line)
+evo resume <run_id>                      # 중단된 실행 재개
 ```
+
+요구사항 입력 우선순위: `-f` 파일 > positional > stdin.
 
 `--pipeline <path>` 기본값 `pipeline.yaml`, `--repo <path>` 기본값 `.`.
 
