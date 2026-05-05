@@ -18,6 +18,12 @@ use std::time::Instant;
 /// Cap exists to keep the prompt bounded if a stage thrashes.
 const FEEDBACK_LIMIT: usize = 5;
 
+/// Stop the run when the last K failures share the same signature — the
+/// model is clearly stuck (gate misdiagnosis or environmental issue rather
+/// than something the model can fix). K=2 means "second identical failure
+/// in a row halts retry/rollback".
+const REPETITION_HALT_K: usize = 2;
+
 pub struct RunInputs {
     pub pipeline: PipelineConfig,
     pub stages: Vec<Stage>,
@@ -223,6 +229,7 @@ fn handle_failure(
         error: error.to_string(),
         at: Utc::now(),
     })?;
+    let context = feedback::diagnose_failure(&ctx.workspace, error);
     feedback::append(
         &ctx.run_dir,
         &stage.id,
@@ -230,10 +237,26 @@ fn handle_failure(
             attempt,
             reason: error.to_string(),
             at: Utc::now(),
+            context,
         },
     )?;
     let stage_ids: Vec<&str> = ctx.stages.iter().map(|s| s.id.as_str()).collect();
     feedback::rewrite_workspace_lessons(&ctx.workspace, &ctx.run_dir, &stage_ids)?;
+
+    if feedback::last_k_share_signature(&ctx.run_dir, &stage.id, REPETITION_HALT_K)? {
+        let reason = format!(
+            "stage '{}' failed {} attempts in a row with the same signature — \
+             likely a gate misdiagnosis or environmental issue, not a model error. \
+             Inspect runs/<id>/feedback/{}.jsonl and resume after fixing.",
+            stage.id, REPETITION_HALT_K, stage.id
+        );
+        ctx.tracer.emit(TraceEvent::Escalation {
+            stage: stage.id.clone(),
+            reason: reason.clone(),
+            at: Utc::now(),
+        })?;
+        return Ok(ControlFlow::Break(RunOutcome::Escalated(reason)));
+    }
 
     match decide_after_failure(attempt, stage.max_retries, stage.failure_policy) {
         FailureAction::Retry => Ok(ControlFlow::Continue(())),
