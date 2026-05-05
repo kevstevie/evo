@@ -90,10 +90,29 @@ runs/<uuid>/
 ### 파이프라인 변경
 `pipeline.yaml`의 `stages:` 순서를 바꾸거나 일부만 활성화. defaults에서 전역 모델/재시도/정책 조정.
 
+## 진행 상황 보기
+
+실행 중 stderr로 LLM 이벤트가 라이브 스트리밍된다. claude `--output-format stream-json`을 파싱해 Claude Code 인터랙티브 출력과 동일한 시각 형식(`⏺` 도구·메시지, `⎿` 결과)으로 렌더링하며, stage 전환은 헤더로 구분한다:
+
+```
+─── spec (opus) ───
+
+✻ Thinking…
+  Mapping AC1 to a testable behavior...
+⏺ Read(artifacts/requirement.md)
+  ⎿  # Requirement ...
+     ...
+⏺ AC1은 다음과 같이 명세됩니다...
+
+✓ ok · 3 turn(s) · 12.4s · $0.0421
+```
+
+stdout은 깨끗하게 두므로 `evo run ... > log.txt` 로 리다이렉트해도 진행 출력은 터미널에 남는다.
+
 ## 디버깅
 
 ```bash
-# 실행 추적
+# 실행 추적 (구조화 이벤트만, LLM 본문은 위 stderr 스트림 참고)
 tail -f runs/<uuid>/trace.jsonl | jq
 
 # 현재 상태

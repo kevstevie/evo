@@ -1,6 +1,7 @@
 use crate::error::{RalphError, Result};
+use crate::runner::stream;
 use crate::stage::Stage;
-use std::io::Read;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -32,11 +33,16 @@ impl ClaudeRunner {
         &self.binary
     }
 
-    /// Invoke claude with the stage's prompts and constraints.
-    /// stderr inherits the parent terminal so the user sees progress live.
-    /// stdout is captured (claude's `--output-format json` returns one blob).
-    /// User prompt is fed via stdin to avoid clashing with multi-value flags
-    /// like `--allowed-tools` that would otherwise swallow positional args.
+    /// Invoke claude with the stage's prompts and constraints. claude is
+    /// run with `--output-format stream-json --verbose` so each event
+    /// (system/assistant/user/result) lands on stdout as one JSON line; we
+    /// pump those through `stream::pump` to render a human-readable trace
+    /// to the parent's stderr live, and capture the final assistant text
+    /// as `RunOutcome.stdout`.
+    ///
+    /// claude's stderr is inherited so any framework-level diagnostics
+    /// still surface unmodified. The user prompt is fed via stdin to avoid
+    /// clashing with multi-value flags like `--allowed-tools`.
     pub fn invoke(
         &self,
         stage: &Stage,
@@ -67,16 +73,24 @@ impl ClaudeRunner {
                 code: -1,
                 stderr: e.to_string(),
             })?;
+            // dropping `stdin` here closes the pipe so claude proceeds.
         }
 
-        let mut stdout = String::new();
-        if let Some(mut handle) = child.stdout.take() {
-            handle.read_to_string(&mut stdout).map_err(|e| RalphError::Subprocess {
-                cmd: "claude (stdout read)".into(),
+        let stdout_handle = child.stdout.take().ok_or_else(|| RalphError::Subprocess {
+            cmd: "claude (stdout pipe)".into(),
+            code: -1,
+            stderr: "child stdout missing".into(),
+        })?;
+        let reader = BufReader::new(stdout_handle);
+        let stderr = std::io::stderr();
+        let mut sink = stderr.lock();
+        let summary = stream::pump(reader, &mut sink, &stage.id).map_err(|e| {
+            RalphError::Subprocess {
+                cmd: "claude (stream render)".into(),
                 code: -1,
                 stderr: e.to_string(),
-            })?;
-        }
+            }
+        })?;
 
         let status = child.wait().map_err(|e| RalphError::Subprocess {
             cmd: "claude (wait)".into(),
@@ -86,7 +100,7 @@ impl ClaudeRunner {
 
         Ok(RunOutcome {
             exit_code: status.code().unwrap_or(-1),
-            stdout,
+            stdout: summary.final_text,
             duration: start.elapsed(),
         })
     }
@@ -99,7 +113,8 @@ impl ClaudeRunner {
         cmd.current_dir(workspace);
 
         cmd.arg("-p");
-        cmd.args(["--output-format", "json"]);
+        cmd.args(["--output-format", "stream-json"]);
+        cmd.arg("--verbose");
         cmd.args(["--model", &stage.model]);
         cmd.args(["--system-prompt", &stage.system_prompt]);
 
@@ -165,6 +180,9 @@ mod tests {
         let cmd = runner.build_command(&fake_stage(), Path::new("/tmp/ws"));
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into()).collect();
         assert!(args.iter().any(|a| a == "-p"));
+        assert!(args.iter().any(|a| a == "--output-format"));
+        assert!(args.iter().any(|a| a == "stream-json"));
+        assert!(args.iter().any(|a| a == "--verbose"));
         assert!(args.iter().any(|a| a == "--model"));
         assert!(args.iter().any(|a| a == "opus"));
         assert!(args.iter().any(|a| a == "--allowed-tools"));
