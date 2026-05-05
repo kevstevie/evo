@@ -5,13 +5,18 @@ use crate::gate;
 use crate::io::write_text_creating_parents;
 use crate::runner::ClaudeRunner;
 use crate::stage::Stage;
+use crate::state::feedback::{self, FeedbackEntry};
 use crate::state::{RunState, StageStatus, StateStore};
 use crate::trace::{TraceEvent, Tracer};
 use crate::worktree::RunWorktree;
 use chrono::Utc;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// How many prior failures to surface back to the model on each retry.
+/// Cap exists to keep the prompt bounded if a stage thrashes.
+const FEEDBACK_LIMIT: usize = 5;
 
 pub struct RunInputs {
     pub pipeline: PipelineConfig,
@@ -66,6 +71,7 @@ pub fn run(inputs: RunInputs) -> Result<RunOutcome> {
         stages: &stages,
         runner: &runner,
         workspace: workspace.clone(),
+        run_dir: run_dir.clone(),
         state: &mut state,
         store: &state_store,
         tracer: &tracer,
@@ -114,6 +120,7 @@ struct RunContext<'a> {
     stages: &'a [Stage],
     runner: &'a ClaudeRunner,
     workspace: PathBuf,
+    run_dir: PathBuf,
     state: &'a mut RunState,
     store: &'a StateStore,
     tracer: &'a Tracer,
@@ -148,7 +155,7 @@ fn run_loop(ctx: &mut RunContext<'_>) -> Result<RunOutcome> {
             at: Utc::now(),
         })?;
 
-        let extra_ctx = build_retry_context(ctx.state, &stage.id);
+        let extra_ctx = build_retry_context(&ctx.run_dir, &stage.id)?;
         let invocation = ctx.runner.invoke(stage, &ctx.workspace, extra_ctx.as_deref())?;
 
         if !invocation.success() {
@@ -216,6 +223,15 @@ fn handle_failure(
         error: error.to_string(),
         at: Utc::now(),
     })?;
+    feedback::append(
+        &ctx.run_dir,
+        &stage.id,
+        &FeedbackEntry {
+            attempt,
+            reason: error.to_string(),
+            at: Utc::now(),
+        },
+    )?;
 
     match decide_after_failure(attempt, stage.max_retries, stage.failure_policy) {
         FailureAction::Retry => Ok(ControlFlow::Continue(())),
@@ -241,16 +257,24 @@ fn handle_failure(
     }
 }
 
-fn build_retry_context(state: &RunState, stage_id: &str) -> Option<String> {
-    let rec = state.stages.get(stage_id)?;
-    if rec.attempts <= 1 {
-        return None;
+/// Read the on-disk feedback ledger for this stage and format it as a block
+/// to append to the user prompt. Returns `Ok(None)` when there are no prior
+/// failures (e.g. first attempt of a fresh run, or a stage that has never
+/// failed). The ledger persists across rollbacks, so a stage re-entered
+/// from below still sees its prior failure modes.
+fn build_retry_context(run_dir: &Path, stage_id: &str) -> Result<Option<String>> {
+    let entries = feedback::read_recent(run_dir, stage_id, FEEDBACK_LIMIT)?;
+    if entries.is_empty() {
+        return Ok(None);
     }
-    let err = rec.last_error.as_ref()?;
-    Some(format!(
-        "[Retry context — attempt {} of this stage]\nPrevious failure:\n{err}",
-        rec.attempts
-    ))
+    let mut s = String::from(
+        "[Retry context — prior gate failures in this stage, oldest first]\n",
+    );
+    for e in &entries {
+        s.push_str(&format!("- attempt {}: {}\n", e.attempt, e.reason));
+    }
+    s.push_str("\nAddress each before producing output. Do not repeat the same mistake.");
+    Ok(Some(s))
 }
 
 fn rollback(ctx: &mut RunContext<'_>, from_id: &str) -> Result<bool> {
