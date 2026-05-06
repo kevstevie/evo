@@ -56,6 +56,47 @@ impl RunWorktree {
         run_git(&self.source_repo, &["branch", "-D", &self.branch], None)?;
         Ok(())
     }
+
+    /// Merge this worktree's branch into the source repo's current HEAD
+    /// branch. Tries fast-forward first; falls back to a merge commit. On
+    /// conflict, runs `git merge --abort` so the user's main repo isn't left
+    /// in a half-merged state, then returns an error. The worktree itself is
+    /// not touched — callers can still inspect it after a failed merge.
+    pub fn merge_into_source(&self) -> Result<()> {
+        // Fast-forward if possible — silent success keeps history linear.
+        let ff = Command::new("git")
+            .current_dir(&self.source_repo)
+            .args(["merge", "--ff-only", &self.branch])
+            .output()
+            .map_err(|e| RalphError::Worktree(format!("spawn git merge --ff-only: {e}")))?;
+        if ff.status.success() {
+            return Ok(());
+        }
+
+        // Diverged — make a merge commit so the run is one auditable node.
+        let msg = format!("evo: merge {}", self.branch);
+        let merge = Command::new("git")
+            .current_dir(&self.source_repo)
+            .args(["merge", "--no-ff", "-m", &msg, &self.branch])
+            .output()
+            .map_err(|e| RalphError::Worktree(format!("spawn git merge --no-ff: {e}")))?;
+        if merge.status.success() {
+            return Ok(());
+        }
+
+        // Probably a conflict. Roll back the partial merge so the source repo
+        // is left clean; the worktree stays intact for human inspection.
+        let _ = Command::new("git")
+            .current_dir(&self.source_repo)
+            .args(["merge", "--abort"])
+            .status();
+
+        Err(RalphError::Worktree(format!(
+            "merge of {} into source repo failed (likely conflict): {}",
+            self.branch,
+            String::from_utf8_lossy(&merge.stderr).trim()
+        )))
+    }
 }
 
 impl Drop for RunWorktree {
@@ -296,6 +337,117 @@ mod tests {
             !out.status.success() || out.stdout.is_empty(),
             "shared repo config leaked core.hooksPath: stdout={:?}",
             String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    /// Add a tracked file with given content and commit it inside `dir`.
+    fn commit_file(dir: &Path, name: &str, body: &str, msg: &str) {
+        std::fs::write(dir.join(name), body).unwrap();
+        let add = Command::new("git")
+            .args(["add", name])
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(add.success());
+        // Bypass the worktree's pre-commit hook (which would try gradle/cargo
+        // tests) — these tests aren't about the hook, they're about merge.
+        let commit = Command::new("git")
+            .args([
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-m",
+                msg,
+            ])
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(commit.success(), "commit-file failed in {dir:?}");
+    }
+
+    fn current_head_subject(dir: &Path) -> String {
+        let out = Command::new("git")
+            .args(["log", "-1", "--pretty=%s"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn merge_into_source_fast_forwards_when_main_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+
+        let workspace = tmp.path().join("ws");
+        let wt =
+            RunWorktree::create(&repo, workspace.clone(), "evo/ff-test".into()).unwrap();
+
+        // Add a commit on the worktree branch only.
+        commit_file(&workspace, "from_wt.txt", "hi", "evo: implement");
+
+        wt.merge_into_source().unwrap();
+        // Source repo's HEAD should now have the worktree commit as its tip.
+        assert_eq!(current_head_subject(&repo), "evo: implement");
+    }
+
+    #[test]
+    fn merge_into_source_creates_merge_commit_when_diverged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+
+        let workspace = tmp.path().join("ws");
+        let wt =
+            RunWorktree::create(&repo, workspace.clone(), "evo/diverge-test".into()).unwrap();
+
+        // Both sides advance with non-conflicting changes.
+        commit_file(&workspace, "from_wt.txt", "wt", "evo: implement");
+        commit_file(&repo, "from_main.txt", "main", "main: hotfix");
+
+        wt.merge_into_source().unwrap();
+        // Tip should be a merge commit with our auto-generated message.
+        let subject = current_head_subject(&repo);
+        assert!(
+            subject.starts_with("evo: merge "),
+            "expected merge commit, got: {subject}"
+        );
+    }
+
+    #[test]
+    fn merge_into_source_aborts_on_conflict_and_leaves_clean_main() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+
+        // Make a base file in main that both sides will edit conflictingly.
+        commit_file(&repo, "shared.txt", "base\n", "base");
+
+        let workspace = tmp.path().join("ws");
+        let wt =
+            RunWorktree::create(&repo, workspace.clone(), "evo/conflict-test".into()).unwrap();
+
+        commit_file(&workspace, "shared.txt", "from worktree\n", "evo: implement");
+        commit_file(&repo, "shared.txt", "from main\n", "main: edit");
+
+        let err = wt.merge_into_source().unwrap_err();
+        assert!(
+            format!("{err}").contains("merge of"),
+            "unexpected error: {err}"
+        );
+        // Main repo must not be in a half-merged state — MERGE_HEAD should be gone.
+        let merge_head = repo.join(".git/MERGE_HEAD");
+        assert!(
+            !merge_head.exists(),
+            "merge --abort should have cleared MERGE_HEAD"
         );
     }
 }

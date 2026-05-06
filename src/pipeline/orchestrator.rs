@@ -101,6 +101,17 @@ pub fn run(inputs: RunInputs) -> Result<RunOutcome> {
         wt.keep();
     }
 
+    // On a clean Completed run, fold the worktree's commits back into the
+    // source repo's current branch. Conflicts roll back to a clean main and
+    // surface as a warning; the worktree stays intact for human inspection.
+    if matches!(outcome, RunOutcome::Completed) {
+        if let Some(wt) = worktree.as_ref() {
+            if let Err(e) = wt.merge_into_source() {
+                eprintln!("evo: warning: auto-merge skipped — {e}");
+            }
+        }
+    }
+
     Ok(outcome)
 }
 
