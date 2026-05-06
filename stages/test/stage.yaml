@@ -10,6 +10,7 @@ allowed_tools:
   - Glob
   - Grep
   - Bash
+  - mcp__serena
 required_artifacts:
   - artifacts/test_plan.md
   - tests/

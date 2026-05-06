@@ -9,6 +9,7 @@ allowed_tools:
   - Edit
   - Glob
   - Grep
+  - mcp__serena
 required_artifacts:
   - artifacts/plan.md
 gate_script: gate.sh
