@@ -1,4 +1,4 @@
-use super::transition::{decide_after_failure, FailureAction};
+use super::transition::{decide_after_failure, decide_after_pass, FailureAction, LoopAction};
 use crate::config::PipelineConfig;
 use crate::error::{RalphError, Result};
 use crate::gate;
@@ -183,11 +183,13 @@ fn run_loop(ctx: &mut RunContext<'_>) -> Result<RunOutcome> {
         })?;
 
         if gate_report.passed {
+            let next_index = decide_next_index_after_pass(ctx, stage)?;
             let rec = ctx.state.record_mut(&stage.id);
             rec.status = StageStatus::Completed;
             rec.last_completed_at = Some(Utc::now());
             rec.last_error = None;
-            ctx.state.current_stage_index += 1;
+            rec.loop_iteration += 1;
+            ctx.state.current_stage_index = next_index;
             ctx.state.touch();
             ctx.store.save(ctx.state)?;
             ctx.tracer.emit(TraceEvent::StageFinished {
@@ -207,6 +209,48 @@ fn run_loop(ctx: &mut RunContext<'_>) -> Result<RunOutcome> {
         }
     }
     Ok(RunOutcome::Completed)
+}
+
+/// After a passing gate, decide whether the orchestrator advances to the next
+/// stage or jumps back to a `loop_back` partner. When jumping back, partner
+/// and self attempt counters are reset so each iteration gets a fresh retry
+/// budget. `loop_iteration` is *not* reset on self — it's how termination is
+/// counted.
+fn decide_next_index_after_pass(ctx: &mut RunContext<'_>, stage: &Stage) -> Result<usize> {
+    let next_default = ctx.state.current_stage_index + 1;
+    let Some(lb) = stage.loop_back.as_ref() else {
+        return Ok(next_default);
+    };
+
+    // The current loop_iteration is the count of *prior* completions; this
+    // gate pass will become iteration `prior + 1`.
+    let prior = ctx.state.record_mut(&stage.id).loop_iteration;
+    if matches!(decide_after_pass(prior, lb.max_iterations), LoopAction::Advance) {
+        return Ok(next_default);
+    }
+
+    let target_idx = ctx
+        .stages
+        .iter()
+        .position(|s| s.id == lb.to)
+        .ok_or_else(|| {
+            RalphError::Config(format!(
+                "stage '{}' loop_back target '{}' not found in pipeline",
+                stage.id, lb.to
+            ))
+        })?;
+
+    {
+        let partner = ctx.state.record_mut(&lb.to);
+        partner.attempts = 0;
+        partner.status = StageStatus::Pending;
+        partner.last_error = None;
+    }
+    {
+        let self_rec = ctx.state.record_mut(&stage.id);
+        self_rec.attempts = 0;
+    }
+    Ok(target_idx)
 }
 
 /// Record the failure, decide next action per policy, and either continue

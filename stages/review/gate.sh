@@ -2,7 +2,9 @@
 # Gate for stage: review
 # - all sections present
 # - Verdict line is one of: APPROVE, APPROVE_WITH_NITS, REQUEST_CHANGES
-# - REQUEST_CHANGES → fail (the policy will then escalate to human)
+# - any verdict passes the gate; the fix stage that follows handles
+#   REQUEST_CHANGES, and the (review, fix) loop runs a fixed number of
+#   iterations regardless of verdict
 # - every AC-N from requirement.md appears in AC Coverage Audit
 set -euo pipefail
 
@@ -20,11 +22,6 @@ verdict=$(grep -oE '\*\*(APPROVE|APPROVE_WITH_NITS|REQUEST_CHANGES)\*\*' "$REVIE
 
 if [ -z "$verdict" ]; then
   echo "no valid Verdict line found (expected **APPROVE** | **APPROVE_WITH_NITS** | **REQUEST_CHANGES**)" >&2
-  exit 1
-fi
-
-if [ "$verdict" = "REQUEST_CHANGES" ]; then
-  echo "review verdict is REQUEST_CHANGES — escalating per policy" >&2
   exit 1
 fi
 

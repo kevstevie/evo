@@ -26,6 +26,11 @@ pub struct StageRecord {
     pub last_started_at: Option<DateTime<Utc>>,
     pub last_completed_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
+    /// How many times this stage has fully completed (gate passed). Used by
+    /// `Stage::loop_back` to drive review→fix cycles. Defaults to 0 for
+    /// backward-compat with state.json files written before loop support.
+    #[serde(default)]
+    pub loop_iteration: u32,
 }
 
 impl Default for StageRecord {
@@ -36,6 +41,7 @@ impl Default for StageRecord {
             last_started_at: None,
             last_completed_at: None,
             last_error: None,
+            loop_iteration: 0,
         }
     }
 }

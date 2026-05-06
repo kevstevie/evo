@@ -1,4 +1,4 @@
-use crate::config::{FailurePolicy, PipelineConfig, StageDefaults, StageManifest};
+use crate::config::{FailurePolicy, PipelineConfig, StageDefaults, StageLoopBack, StageManifest};
 use crate::error::{RalphError, Result};
 use crate::io::read_text;
 use std::io::ErrorKind;
@@ -23,6 +23,7 @@ pub struct Stage {
     pub max_budget_usd: Option<f64>,
     pub required_artifacts: Vec<PathBuf>,
     pub gate_script: Option<PathBuf>,
+    pub loop_back: Option<StageLoopBack>,
 }
 
 impl Stage {
@@ -58,6 +59,7 @@ impl Stage {
             max_budget_usd: manifest.max_budget_usd,
             required_artifacts: manifest.required_artifacts,
             gate_script: manifest.gate_script.map(|p| dir.join(p)),
+            loop_back: manifest.loop_back,
         })
     }
 

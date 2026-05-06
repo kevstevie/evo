@@ -160,6 +160,25 @@ pub struct StageManifest {
     /// If absent, only artifact existence is checked.
     #[serde(default)]
     pub gate_script: Option<PathBuf>,
+
+    /// When set, after this stage's gate passes the orchestrator jumps back
+    /// to `loop_back.to` until this stage has completed `max_iterations`
+    /// times in total. Drives the review→fix cycle.
+    #[serde(default)]
+    pub loop_back: Option<StageLoopBack>,
+}
+
+/// Cycle this stage with an earlier partner stage a fixed number of times.
+/// Encoded on the *cycling* stage (e.g. `fix`), pointing at its partner
+/// (e.g. `review`). Termination is by iteration count only — verdict /
+/// gate-content does not short-circuit the loop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageLoopBack {
+    /// Stage id to jump back to after each successful run of this stage,
+    /// up to but not including the final iteration.
+    pub to: String,
+    /// Total number of times this stage runs. Must be ≥ 1.
+    pub max_iterations: u32,
 }
 
 impl StageManifest {

@@ -29,6 +29,28 @@ pub fn decide_after_failure(
     }
 }
 
+/// What the orchestrator should do after a stage's gate passes when the stage
+/// has a `loop_back` partner. Pure decision logic — index lookup and state
+/// mutation happen in the orchestrator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoopAction {
+    /// Either no loop_back, or this gate pass completes the final iteration.
+    Advance,
+    /// Jump back to the partner stage; another (partner, self) iteration follows.
+    LoopBack,
+}
+
+/// `prior_iteration` is the count of completions *before* the current gate
+/// pass; the upcoming iteration is `prior_iteration + 1`. The loop terminates
+/// once that value reaches `max_iterations`.
+pub fn decide_after_pass(prior_iteration: u32, max_iterations: u32) -> LoopAction {
+    if prior_iteration + 1 >= max_iterations {
+        LoopAction::Advance
+    } else {
+        LoopAction::LoopBack
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +85,26 @@ mod tests {
             decide_after_failure(5, 5, FailurePolicy::RetryThenEscalate),
             FailureAction::Escalate
         );
+    }
+
+    #[test]
+    fn loop_back_until_max_iterations_reached() {
+        // max=3 → 1st (prior=0) and 2nd (prior=1) pass loop back; 3rd (prior=2) advances.
+        assert_eq!(decide_after_pass(0, 3), LoopAction::LoopBack);
+        assert_eq!(decide_after_pass(1, 3), LoopAction::LoopBack);
+        assert_eq!(decide_after_pass(2, 3), LoopAction::Advance);
+    }
+
+    #[test]
+    fn max_iterations_one_advances_immediately() {
+        // max=1 means "run once with no loop"; the only pass advances.
+        assert_eq!(decide_after_pass(0, 1), LoopAction::Advance);
+    }
+
+    #[test]
+    fn iteration_already_at_max_advances() {
+        // Defensive: if the counter was somehow above max, still advance
+        // rather than loop forever.
+        assert_eq!(decide_after_pass(5, 3), LoopAction::Advance);
     }
 }

@@ -169,6 +169,7 @@ mod tests {
             max_budget_usd: None,
             required_artifacts: vec![],
             gate_script: None,
+            loop_back: None,
         }
     }
 

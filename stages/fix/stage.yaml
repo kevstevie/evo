@@ -1,0 +1,19 @@
+id: fix
+description: "Apply patches for issues raised in the latest artifacts/review.md, then commit. Loops back to review for a fixed number of (review, fix) iterations."
+model: sonnet
+max_retries: 3
+failure_policy: retry_then_rollback
+allowed_tools:
+  - Read
+  - Write
+  - Edit
+  - Glob
+  - Grep
+  - Bash
+  - mcp__serena
+required_artifacts:
+  - artifacts/fix_log.md
+gate_script: gate.sh
+loop_back:
+  to: review
+  max_iterations: 3

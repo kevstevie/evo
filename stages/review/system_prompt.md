@@ -43,4 +43,6 @@ Your job: produce a critical review of what was built. You are READ-ONLY for sou
 
 # Done Definition
 
-`artifacts/review.md` exists with all sections; the Verdict line is one of the three exact values; every AC-N from requirement.md appears in AC Coverage Audit. Verdict must NOT be `REQUEST_CHANGES` for the pipeline to advance — REQUEST_CHANGES will fail the gate (and per policy, escalate to human).
+`artifacts/review.md` exists with all sections; the Verdict line is one of the three exact values; every AC-N from requirement.md appears in AC Coverage Audit.
+
+The (review, fix) cycle runs a fixed number of iterations regardless of verdict — your job is to honestly classify findings each round. The next fix stage reads your latest `review.md` and patches the issues you listed. If you genuinely have nothing to fix, write `APPROVE` with empty Security/Quality findings; the fix stage will recognize that and produce an empty diff.
