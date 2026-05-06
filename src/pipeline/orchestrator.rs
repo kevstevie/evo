@@ -94,10 +94,11 @@ pub fn run(inputs: RunInputs) -> Result<RunOutcome> {
     state.touch();
     state_store.save(&state)?;
 
-    if matches!(outcome, RunOutcome::Completed) {
-        if let Some(wt) = worktree.as_mut() {
-            wt.keep();
-        }
+    // Preserve the worktree on every outcome — failed and escalated runs need
+    // their workspace intact so a human can inspect feedback and `evo resume`.
+    // Operators prune worktrees explicitly (see `evo prune`-equivalent flows).
+    if let Some(wt) = worktree.as_mut() {
+        wt.keep();
     }
 
     Ok(outcome)
