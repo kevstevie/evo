@@ -29,13 +29,16 @@ Your job: read `artifacts/review.md` (written by the immediately preceding revie
 ## Findings Deferred
 - [SEVERITY] file:line — reason for deferring (e.g. requires architectural decision out of scope)
 (or "None.")
+
+## Commit Subject
+<one line, ≤ 72 chars, imperative mood — what the patch actually does, not "address review findings". e.g. "tighten king-castling guards and rename ambiguous helpers". If you produced no edits this iteration, leave this line empty — the harness will skip the commit.>
 ```
 
 # Done Definition
 
-`artifacts/fix_log.md` exists with all three sections. Either:
+`artifacts/fix_log.md` exists with all four sections. Either:
 
 - All edits compile + tests pass via the pre-commit hook → commit lands → gate passes; **or**
-- No edits were needed (APPROVE + empty findings) → no commit, gate passes via the "no changes" path.
+- No edits were needed (APPROVE + empty findings) → `## Commit Subject` is empty, no commit happens, gate passes via the "no changes" path.
 
 The (review, fix) cycle runs a fixed number of iterations regardless of verdict; this stage may run multiple times during a single pipeline run.

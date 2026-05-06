@@ -9,7 +9,7 @@ set -euo pipefail
 PLAN="artifacts/plan.md"
 LOG="artifacts/implement_log.md"
 
-for section in "## Final Test Run" "## Tasks Completed" "## Deviations" "## Test Defects"; do
+for section in "## Final Test Run" "## Tasks Completed" "## Deviations" "## Test Defects" "## Commit Subject"; do
   if ! grep -q "^$section" "$LOG"; then
     echo "missing '$section' in implement_log.md" >&2
     exit 1
@@ -30,6 +30,17 @@ if [ "${#missing[@]}" -gt 0 ]; then
   exit 1
 fi
 
+# Pull the LLM-authored one-line subject out of "## Commit Subject" so the
+# resulting git commit actually says what changed instead of "evo: implement".
+SUBJECT=$(awk '/^## Commit Subject/{flag=1; next} /^## /{flag=0} flag' "$LOG" \
+  | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' \
+  | grep -m1 -E '\S' \
+  || true)
+if [ -z "${SUBJECT:-}" ]; then
+  echo "'## Commit Subject' section is empty in $LOG" >&2
+  exit 1
+fi
+
 # Trigger the pre-commit hook (build/test/lint) by attempting a commit.
 git add -A
 if git diff --cached --quiet; then
@@ -37,7 +48,7 @@ if git diff --cached --quiet; then
   exit 1
 fi
 
-if ! git commit -m "evo: implement"; then
+if ! git commit -m "evo: implement: $SUBJECT"; then
   echo "commit rejected — pre-commit hook failed (build/test/lint not green)" >&2
   exit 1
 fi

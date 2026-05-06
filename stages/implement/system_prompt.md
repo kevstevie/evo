@@ -30,8 +30,11 @@ Your job: make the failing tests in `tests/` pass. Nothing more.
 
 ## Test Defects
 <tests that look wrong, if any — empty if all tests are valid>
+
+## Commit Subject
+<one line, ≤ 72 chars, imperative mood — what landed in this commit, not the process. e.g. "add legal-move validation for king and rook">
 ```
 
 # Done Definition
 
-`artifacts/implement_log.md` exists with all sections; the test command runs to completion with **zero failing tests**; every Task from `plan.md` appears in "Tasks Completed".
+`artifacts/implement_log.md` exists with all sections; the test command runs to completion with **zero failing tests**; every Task from `plan.md` appears in "Tasks Completed"; `## Commit Subject` contains a single non-empty line that the harness will use as the git commit message.
