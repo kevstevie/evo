@@ -15,10 +15,15 @@ done
 
 # Extract every "**Status: ...**" line and ensure none are FAIL.
 # Allowed: PASS, SKIP (case-insensitive).
-mapfile -t statuses < <(grep -oE '\*\*Status: (PASS|FAIL|SKIP)\*\*' "$REPORT" || true)
+# bash 3.2 compatible (no `mapfile`): macOS ships /bin/bash@3.2.
+statuses=()
+while IFS= read -r line; do
+  statuses+=("$line")
+done < <(grep -oE '\*\*Status: (PASS|FAIL|SKIP)\*\*' "$REPORT" || true)
 
-if [ "${#statuses[@]}" -lt 4 ]; then
-  echo "expected at least 4 Status lines (Build/Tests/Lint/Type Check), found ${#statuses[@]}" >&2
+count=${#statuses[@]}
+if [ "$count" -lt 4 ]; then
+  echo "expected at least 4 Status lines (Build/Tests/Lint/Type Check), found $count" >&2
   exit 1
 fi
 
