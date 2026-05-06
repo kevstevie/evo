@@ -16,7 +16,7 @@ pub struct RunWorktree {
 
 impl RunWorktree {
     /// Create a new worktree at `workspace`, branched from `source_repo`'s HEAD.
-    /// `branch` is the name of the new branch (typically `ralphlike/<run_id>`).
+    /// `branch` is the name of the new branch (typically `evo/<run_id>`).
     pub fn create(source_repo: &Path, workspace: PathBuf, branch: String) -> Result<Self> {
         ensure_git_repo(source_repo)?;
         if let Some(parent) = workspace.parent() {
@@ -64,7 +64,7 @@ impl Drop for RunWorktree {
         }
         if let Err(e) = self.cleanup() {
             eprintln!(
-                "ralphlike: warning: failed to clean up worktree {}: {e}",
+                "evo: warning: failed to clean up worktree {}: {e}",
                 self.workspace.display()
             );
         }

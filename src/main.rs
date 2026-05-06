@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser, Debug)]
-#[command(name = "ralphlike", version, about = "Pipeline-driven Claude Code harness")]
+#[command(name = "evo", version, about = "Pipeline-driven Claude Code harness")]
 struct Cli {
     /// Path to pipeline.yaml.
     #[arg(short, long, default_value = "pipeline.yaml")]
@@ -46,7 +46,7 @@ fn main() -> ExitCode {
     match real_main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ralphlike: error: {e}");
+            eprintln!("evo: error: {e}");
             ExitCode::FAILURE
         }
     }
@@ -170,8 +170,8 @@ fn read_stdin_if_piped() -> Result<Option<String>> {
 fn report_outcome(outcome: &pipeline::RunOutcome) {
     use pipeline::RunOutcome::*;
     match outcome {
-        Completed => println!("ralphlike: pipeline completed"),
-        Aborted(why) => eprintln!("ralphlike: aborted — {why}"),
-        Escalated(why) => eprintln!("ralphlike: escalated to human — {why}"),
+        Completed => println!("evo: pipeline completed"),
+        Aborted(why) => eprintln!("evo: aborted — {why}"),
+        Escalated(why) => eprintln!("evo: escalated to human — {why}"),
     }
 }

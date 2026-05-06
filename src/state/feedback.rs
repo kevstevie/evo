@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 /// Marker that delimits the harness-managed block inside `workspace/CLAUDE.md`.
 /// Anything outside these markers is preserved verbatim, so the user (or a
 /// project starter) can keep their own CLAUDE.md content untouched.
-const LESSONS_BEGIN: &str = "<!-- BEGIN ralphlike-lessons -->";
-const LESSONS_END: &str = "<!-- END ralphlike-lessons -->";
+const LESSONS_BEGIN: &str = "<!-- BEGIN evo-lessons -->";
+const LESSONS_END: &str = "<!-- END evo-lessons -->";
 
 /// Cap entries-per-stage rendered into CLAUDE.md. Keeps the file readable
 /// even if a stage thrashes for many attempts.
@@ -338,7 +338,7 @@ pub fn rewrite_workspace_lessons(
     }
 
     let block = format!(
-        "{LESSONS_BEGIN}\n## Lessons learned (auto-recorded by ralphlike)\n\n\
+        "{LESSONS_BEGIN}\n## Lessons learned (auto-recorded by evo)\n\n\
          These are gate failures from prior attempts in this run. Do not repeat them.\n\n\
          {sections}{LESSONS_END}\n"
     );

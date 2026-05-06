@@ -1,4 +1,4 @@
-# ralphlike
+# evo
 
 파이프라인 기반 Claude Code 하네스. 7단계(요구사항 → 명세 → 계획 → 테스트 → 구현 → 검증 → 리뷰)를 순차 강제하며, 각 단계의 종료 조건을 LLM 외부 게이트(아티팩트 + bash 스크립트)로 검증한다. ralph 루프의 자율성에 결정론적 게이트를 결합한 구조.
 
@@ -136,8 +136,8 @@ ledger는 **롤백·성공 무관하게 누적**된다. test가 plan으로 롤�
 실패가 발생할 때마다 `workspace/CLAUDE.md`의 마커 블록을 ledger 전체에서 재구성한다:
 
 ```markdown
-<!-- BEGIN ralphlike-lessons -->
-## Lessons learned (auto-recorded by ralphlike)
+<!-- BEGIN evo-lessons -->
+## Lessons learned (auto-recorded by evo)
 
 These are gate failures from prior attempts in this run. Do not repeat them.
 
@@ -146,7 +146,7 @@ These are gate failures from prior attempts in this run. Do not repeat them.
 
 ### test
 - attempt 3: AC(s) not covered: AC-14
-<!-- END ralphlike-lessons -->
+<!-- END evo-lessons -->
 ```
 
 claude는 working dir의 CLAUDE.md를 매 호출마다 자동으로 읽으므로, **다음 stage**도 이전 stage들이 어디서 막혔는지 자동으로 본다 — 별도 프롬프트 결선 없이. 마커 외 내용(스타터/사용자 작성분)은 보존된다.

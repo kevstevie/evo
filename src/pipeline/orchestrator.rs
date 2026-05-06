@@ -55,7 +55,7 @@ pub fn run(inputs: RunInputs) -> Result<RunOutcome> {
     let tracer = Tracer::open(run_dir.join("trace.jsonl"))?;
 
     let workspace = run_dir.join("workspace");
-    let branch = format!("ralphlike/{}", state.run_id);
+    let branch = format!("evo/{}", state.run_id);
     let mut worktree = if resuming {
         None
     } else {
