@@ -1,13 +1,16 @@
-name: standard-7-stage
+name: standard-6-stage
 description: |
-  Default 7-stage pipeline: requirement → spec → plan → test → implement → verify → review.
+  Default 6-stage pipeline: requirement → spec → plan → test → implement → review.
   Each stage has a hard gate (artifact + dynamic verification). On failure: 3x retry, then
   rollback to the prior stage (review escalates to human instead).
+
+  Verification (build/test/lint) runs as a git pre-commit hook on the workspace. The
+  implement gate triggers a commit, the hook enforces a green tree, and a hook-rejected
+  commit makes the implement gate fail and retry. See `src/worktree.rs` for hook install.
 
   Per-stage model assignments (set in stages/<id>/stage.yaml):
     requirement, spec, plan, review → opus  (deep thinking)
     test, implement                  → sonnet (coding work)
-    verify                           → haiku (mechanical checks)
 
 stages:
   - requirement
@@ -15,7 +18,6 @@ stages:
   - plan
   - test
   - implement
-  - verify
   - review
 
 defaults:

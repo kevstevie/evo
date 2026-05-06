@@ -27,6 +27,7 @@ impl RunWorktree {
             &["worktree", "add", "-b", &branch],
             Some(&workspace),
         )?;
+        install_precommit_hook(source_repo, &workspace)?;
         Ok(Self {
             source_repo: source_repo.to_path_buf(),
             workspace,
@@ -91,4 +92,210 @@ fn run_git(repo: &Path, args: &[&str], extra: Option<&Path>) -> Result<()> {
 fn ensure_git_repo(path: &Path) -> Result<()> {
     run_git(path, &["rev-parse", "--is-inside-work-tree"], None)
         .map_err(|_| RalphError::Worktree(format!("{} is not a git repo", path.display())))
+}
+
+/// Embedded pre-commit hook. Delegates to a project-specific
+/// `.evo/precommit.sh` if present; otherwise auto-detects common build systems
+/// and runs their test command. The implement gate triggers this hook by
+/// `git commit`, so a non-zero exit here makes implement retry.
+const PRECOMMIT_HOOK: &str = r#"#!/usr/bin/env bash
+# evo pre-commit: enforce build/test/lint before any commit succeeds.
+set -euo pipefail
+
+if [ -f ".evo/precommit.sh" ]; then
+  exec bash .evo/precommit.sh
+fi
+
+# Default detection for common build systems (best-effort).
+if [ -x "./gradlew" ]; then exec ./gradlew test; fi
+if [ -f "build.gradle.kts" ] || [ -f "build.gradle" ]; then exec gradle test; fi
+if [ -f "Cargo.toml" ]; then exec cargo test --quiet; fi
+if [ -f "package.json" ]; then exec npm test --silent; fi
+
+echo "evo precommit: no .evo/precommit.sh and no recognized build system; failing closed" >&2
+exit 1
+"#;
+
+/// Install the embedded pre-commit hook into the worktree under `.evo/hooks/`,
+/// then point *this worktree's* `core.hooksPath` at that directory using
+/// per-worktree config (`extensions.worktreeConfig`). This is required for
+/// concurrent runs: a plain `git config core.hooksPath` writes to the shared
+/// repo config and the last writer wins, so two simultaneous worktrees would
+/// fight over the same key. With `--worktree`, each worktree's setting lives
+/// in `.git/worktrees/<name>/config.worktree` and stays isolated.
+fn install_precommit_hook(source_repo: &Path, workspace: &Path) -> Result<()> {
+    let hooks_dir = workspace.join(".evo").join("hooks");
+    std::fs::create_dir_all(&hooks_dir).map_err(|e| RalphError::io(&hooks_dir, e))?;
+    let hook = hooks_dir.join("pre-commit");
+    std::fs::write(&hook, PRECOMMIT_HOOK).map_err(|e| RalphError::io(&hook, e))?;
+    set_executable(&hook)?;
+
+    // One-time enable on the source repo. Idempotent: setting the same value
+    // again is a no-op, and concurrent setters race on a value they all agree
+    // on, so this is safe to call from every run.
+    run_git(
+        source_repo,
+        &["config", "extensions.worktreeConfig", "true"],
+        None,
+    )?;
+    run_git(
+        workspace,
+        &["config", "--worktree", "core.hooksPath", ".evo/hooks"],
+        None,
+    )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(path)
+        .map_err(|e| RalphError::io(path, e))?
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).map_err(|e| RalphError::io(path, e))
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn init_repo(dir: &Path) {
+        Command::new("git").arg("init").current_dir(dir).output().unwrap();
+        Command::new("git")
+            .args([
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+    }
+
+    #[test]
+    fn create_installs_precommit_hook_and_hookspath() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+
+        let workspace = tmp.path().join("ws");
+        let _wt =
+            RunWorktree::create(&repo, workspace.clone(), "evo/test-hook".into()).unwrap();
+
+        let hook = workspace.join(".evo/hooks/pre-commit");
+        assert!(hook.exists(), "hook should be installed at {hook:?}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&hook).unwrap().permissions().mode();
+            assert!(mode & 0o111 != 0, "hook should be executable: {mode:o}");
+        }
+
+        let out = Command::new("git")
+            .args(["config", "core.hooksPath"])
+            .current_dir(&workspace)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), ".evo/hooks");
+    }
+
+    #[test]
+    fn precommit_hook_fails_closed_with_no_build_system() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+
+        let workspace = tmp.path().join("ws");
+        let _wt =
+            RunWorktree::create(&repo, workspace.clone(), "evo/test-fail-closed".into()).unwrap();
+
+        // Stage an empty change so commit has something to do.
+        std::fs::write(workspace.join("touch.txt"), "x").unwrap();
+        let add = Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&workspace)
+            .status()
+            .unwrap();
+        assert!(add.success());
+
+        // No .evo/precommit.sh and no recognized build system → hook exits 1 → commit fails.
+        let commit = Command::new("git")
+            .args([
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-m",
+                "should be rejected",
+            ])
+            .current_dir(&workspace)
+            .output()
+            .unwrap();
+        assert!(
+            !commit.status.success(),
+            "commit should be rejected by hook; stderr={}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+    }
+
+    #[test]
+    fn concurrent_worktrees_keep_isolated_hookspath() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+
+        let ws1 = tmp.path().join("ws1");
+        let ws2 = tmp.path().join("ws2");
+        let _wt1 =
+            RunWorktree::create(&repo, ws1.clone(), "evo/concurrent-1".into()).unwrap();
+        let _wt2 =
+            RunWorktree::create(&repo, ws2.clone(), "evo/concurrent-2".into()).unwrap();
+
+        // Each worktree resolves its own core.hooksPath even after the second
+        // create. With shared-config writes the second create would clobber
+        // the first; with --worktree they stay isolated.
+        for ws in [&ws1, &ws2] {
+            let out = Command::new("git")
+                .args(["config", "--get", "core.hooksPath"])
+                .current_dir(ws)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                ".evo/hooks",
+                "worktree {ws:?} lost its hookspath"
+            );
+        }
+
+        // The shared repo config (--local, not --worktree) must NOT carry
+        // core.hooksPath — otherwise a future non-evo worktree on this repo
+        // would inherit our path and break.
+        let out = Command::new("git")
+            .args(["config", "--local", "--get", "core.hooksPath"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() || out.stdout.is_empty(),
+            "shared repo config leaked core.hooksPath: stdout={:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 }
