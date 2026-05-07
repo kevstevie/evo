@@ -135,13 +135,25 @@ fn ensure_git_repo(path: &Path) -> Result<()> {
         .map_err(|_| RalphError::Worktree(format!("{} is not a git repo", path.display())))
 }
 
-/// Embedded pre-commit hook. Delegates to a project-specific
-/// `.evo/precommit.sh` if present; otherwise auto-detects common build systems
-/// and runs their test command. The implement gate triggers this hook by
-/// `git commit`, so a non-zero exit here makes implement retry.
-const PRECOMMIT_HOOK: &str = r#"#!/usr/bin/env bash
+/// Render the pre-commit hook with build caches pointed at a shared location
+/// outside the worktree. Each run gets a fresh worktree (no `target/`,
+/// `.gradle/`, etc.), so without this every cargo/gradle invocation inside
+/// the precommit hook compiles from zero. We park the caches under
+/// `<source_repo>/.evo/cache/<tool>` so they (a) survive worktree teardown,
+/// (b) are scoped to the project, and (c) don't clash with the developer's
+/// own `target/` in the source repo.
+fn render_precommit_hook(source_repo: &Path) -> String {
+    let cache_root = source_repo.join(".evo").join("cache");
+    let cargo = cache_root.join("cargo-target");
+    let gradle = cache_root.join("gradle-user-home");
+    format!(
+        r#"#!/usr/bin/env bash
 # evo pre-commit: enforce build/test/lint before any commit succeeds.
 set -euo pipefail
+
+# Shared build caches across runs (worktrees are ephemeral; caches are not).
+export CARGO_TARGET_DIR="${{CARGO_TARGET_DIR:-{cargo}}}"
+export GRADLE_USER_HOME="${{GRADLE_USER_HOME:-{gradle}}}"
 
 if [ -f ".evo/precommit.sh" ]; then
   exec bash .evo/precommit.sh
@@ -155,7 +167,11 @@ if [ -f "package.json" ]; then exec npm test --silent; fi
 
 echo "evo precommit: no .evo/precommit.sh and no recognized build system; failing closed" >&2
 exit 1
-"#;
+"#,
+        cargo = cargo.display(),
+        gradle = gradle.display(),
+    )
+}
 
 /// Install the embedded pre-commit hook into the worktree under `.evo/hooks/`,
 /// then point *this worktree's* `core.hooksPath` at that directory using
@@ -168,7 +184,8 @@ fn install_precommit_hook(source_repo: &Path, workspace: &Path) -> Result<()> {
     let hooks_dir = workspace.join(".evo").join("hooks");
     std::fs::create_dir_all(&hooks_dir).map_err(|e| RalphError::io(&hooks_dir, e))?;
     let hook = hooks_dir.join("pre-commit");
-    std::fs::write(&hook, PRECOMMIT_HOOK).map_err(|e| RalphError::io(&hook, e))?;
+    std::fs::write(&hook, render_precommit_hook(source_repo))
+        .map_err(|e| RalphError::io(&hook, e))?;
     set_executable(&hook)?;
 
     // One-time enable on the source repo. Idempotent: setting the same value
@@ -252,6 +269,43 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), ".evo/hooks");
+    }
+
+    #[test]
+    fn precommit_hook_exports_shared_cache_paths_outside_worktree() {
+        let source = PathBuf::from("/srv/myrepo");
+        let hook = render_precommit_hook(&source);
+
+        // CARGO_TARGET_DIR / GRADLE_USER_HOME both point inside the source
+        // repo, not the worktree, so the cache survives worktree teardown.
+        assert!(
+            hook.contains("CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-/srv/myrepo/.evo/cache/cargo-target}\""),
+            "missing CARGO_TARGET_DIR export: {hook}"
+        );
+        assert!(
+            hook.contains("GRADLE_USER_HOME=\"${GRADLE_USER_HOME:-/srv/myrepo/.evo/cache/gradle-user-home}\""),
+            "missing GRADLE_USER_HOME export: {hook}"
+        );
+        // The exports must come *before* the build-system dispatch so the
+        // exec'd cargo/gradle inherit them.
+        let cargo_pos = hook.find("export CARGO_TARGET_DIR").unwrap();
+        let dispatch_pos = hook.find("if [ -x \"./gradlew\" ]").unwrap();
+        assert!(
+            cargo_pos < dispatch_pos,
+            "exports must precede build dispatch"
+        );
+    }
+
+    #[test]
+    fn precommit_hook_respects_user_override_of_cargo_target_dir() {
+        let hook = render_precommit_hook(Path::new("/anywhere"));
+        // `${VAR:-default}` form means a user-provided env wins. This lets
+        // someone share the cache with their normal dev `cargo build` by
+        // exporting CARGO_TARGET_DIR themselves.
+        assert!(
+            hook.contains("CARGO_TARGET_DIR:-"),
+            "must use :- so caller env wins"
+        );
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use crate::error::{RalphError, Result};
 use crate::io::read_yaml;
+use crate::mcp::McpServerConfig;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Top-level pipeline definition (`pipeline.yaml`).
@@ -20,6 +22,29 @@ pub struct PipelineConfig {
     /// Directory containing stage definitions. Defaults to `./stages`.
     #[serde(default = "default_stages_dir")]
     pub stages_dir: PathBuf,
+    /// Optional text prepended to *every* stage's system prompt at load time.
+    /// Designed for stage-neutral content (repo conventions, gate-output
+    /// rules) — anything stage-specific belongs in `system_prompt.md`.
+    /// Same prefix across stages → higher prompt-cache hit rate within the
+    /// 5-minute TTL window when stages run back-to-back.
+    #[serde(default)]
+    pub common_preamble: Option<String>,
+
+    /// MCP servers to spawn once per run as long-lived daemons. Each stage
+    /// CLI invocation connects to these (via generated `--mcp-config`)
+    /// instead of starting its own. Empty = no pool; CLI uses whatever the
+    /// stage / user-global config declares.
+    #[serde(default)]
+    pub mcp_pool: Vec<McpServerConfig>,
+
+    /// Pre-spawn the next-on-pass (and, after the first attempt, retry)
+    /// stage's claude CLI while the current stage is running. Hides the
+    /// per-stage CLI bootstrap cost behind the previous stage's invocation.
+    /// Off by default — enabling adds 1-2 idle CLI processes per stage and
+    /// is only worthwhile when paired with `mcp_pool` (otherwise each
+    /// prewarm pays its own MCP cold-start in parallel).
+    #[serde(default)]
+    pub prewarm: bool,
 }
 
 fn default_runs_dir() -> PathBuf {
@@ -148,18 +173,41 @@ pub struct StageManifest {
     #[serde(default)]
     pub permission_mode: Option<String>,
 
-    /// Optional per-stage budget cap (USD).
-    #[serde(default)]
-    pub max_budget_usd: Option<f64>,
-
     /// Artifact paths (relative to workspace) that the gate requires to exist.
     #[serde(default)]
     pub required_artifacts: Vec<PathBuf>,
+
+    /// Workspace-relative paths whose contents are spliced into the system
+    /// prompt right before invocation. Use this for artifacts the model needs
+    /// to *reason over* rather than discover (e.g. `review` reads
+    /// `plan.md` + `implement_log.md`). Loaded as plain text; missing files
+    /// fail the stage. Empty by default — the model still uses Read tools.
+    #[serde(default)]
+    pub inline_artifacts: Vec<PathBuf>,
 
     /// Path (relative to stage dir) to the dynamic gate script.
     /// If absent, only artifact existence is checked.
     #[serde(default)]
     pub gate_script: Option<PathBuf>,
+
+    /// Template variables substituted into `system_prompt.md` at load time.
+    /// Each `{{key}}` in the prompt is replaced with the corresponding value.
+    /// Used by stages whose prompt content is config-controlled — notably
+    /// `review_fix` exposes `review_subagent` and `fix_subagent` so users
+    /// can pick a specialized Claude Code agent type instead of the
+    /// portable `general-purpose` default. Loading fails if the prompt
+    /// references a key that isn't declared here.
+    #[serde(default)]
+    pub template_vars: HashMap<String, String>,
+
+    /// Path (relative to stage dir) to a claude-compatible MCP config file
+    /// passed via `--mcp-config`. Used to (a) narrow which MCP servers each
+    /// stage loads (req/spec/plan don't need an LSP) and (b) point the CLI
+    /// at long-lived MCP daemons running outside the CLI process so the
+    /// per-stage cold-start (e.g. serena indexing) is paid once per run
+    /// instead of per stage. None = inherit user's global MCP config.
+    #[serde(default)]
+    pub mcp_config: Option<PathBuf>,
 
     /// When set, after this stage's gate passes the orchestrator jumps back
     /// to `loop_back.to` until this stage has completed `max_iterations`

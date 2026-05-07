@@ -11,9 +11,11 @@ use std::process::ExitCode;
 #[derive(Parser, Debug)]
 #[command(name = "evo", version, about = "Pipeline-driven Claude Code harness")]
 struct Cli {
-    /// Path to pipeline.yaml.
-    #[arg(short, long, default_value = "pipeline.yaml")]
-    pipeline: PathBuf,
+    /// Path to a custom pipeline.yaml. Default: built-in pipeline; if a
+    /// `./pipeline.yaml` exists in cwd that takes precedence over built-in.
+    /// Use `evo init` to scaffold a customizable copy in cwd.
+    #[arg(short, long)]
+    pipeline: Option<PathBuf>,
 
     /// Source git repo to branch a worktree from.
     #[arg(short, long, default_value = ".")]
@@ -40,6 +42,10 @@ enum Command {
     Resume { run_id: String },
     /// Print the resolved pipeline (config + stages) and exit.
     Show,
+    /// Scaffold a customizable copy of the built-in pipeline (pipeline.yaml +
+    /// stages/) into the current directory. Existing files are not overwritten.
+    /// After init, evo automatically uses the cwd files (override built-in).
+    Init,
 }
 
 fn main() -> ExitCode {
@@ -54,13 +60,19 @@ fn main() -> ExitCode {
 
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    seed_if_missing(&cli.pipeline)?;
-    let cfg = PipelineConfig::load(&cli.pipeline)?;
+
+    // Init is a special case — no pipeline load needed.
+    if matches!(cli.command, Command::Init) {
+        return cmd_init();
+    }
+
+    let (cfg, source) = resolve_pipeline(cli.pipeline.as_deref())?;
     let stages = Stage::load_all(&cfg)?;
 
     match cli.command {
+        Command::Init => unreachable!("handled above"),
         Command::Show => {
-            println!("pipeline: {}", cfg.name);
+            println!("pipeline: {} ({})", cfg.name, source);
             println!("stages ({}):", stages.len());
             for (i, s) in stages.iter().enumerate() {
                 println!(
@@ -84,28 +96,68 @@ fn real_main() -> Result<()> {
             requirement,
         } => {
             let req_text = resolve_requirement(requirement, requirement_file)?;
-            let outcome = pipeline::run(RunInputs {
+            let (run_id, outcome) = pipeline::run(RunInputs {
                 pipeline: cfg,
                 stages,
                 source_repo: cli.repo,
                 resume_run_id: None,
                 requirement: req_text,
             })?;
-            report_outcome(&outcome);
+            report_outcome(&run_id, &outcome);
             Ok(())
         }
         Command::Resume { run_id } => {
-            let outcome = pipeline::run(RunInputs {
+            let (run_id, outcome) = pipeline::run(RunInputs {
                 pipeline: cfg,
                 stages,
                 source_repo: cli.repo,
                 resume_run_id: Some(run_id),
                 requirement: None,
             })?;
-            report_outcome(&outcome);
+            report_outcome(&run_id, &outcome);
             Ok(())
         }
     }
+}
+
+/// Pipeline resolution priority — encodes the design that the built-in
+/// pipeline is the default and customization is opt-in:
+///   1. `--pipeline <path>` if given          (explicit override)
+///   2. `./pipeline.yaml` if it exists        (post-`evo init` scaffolding)
+///   3. embedded built-in pipeline            (default — no cwd files needed)
+///
+/// Returns the loaded config plus a short label naming the source, used by
+/// `evo show` so the user can confirm which pipeline is active.
+fn resolve_pipeline(explicit: Option<&Path>) -> Result<(PipelineConfig, String)> {
+    if let Some(path) = explicit {
+        return Ok((PipelineConfig::load(path)?, format!("from {}", path.display())));
+    }
+    let cwd_pipeline = Path::new("pipeline.yaml");
+    if cwd_pipeline.exists() {
+        return Ok((
+            PipelineConfig::load(cwd_pipeline)?,
+            "from ./pipeline.yaml".into(),
+        ));
+    }
+    Ok((starter::load_embedded_pipeline()?, "built-in".into()))
+}
+
+fn cmd_init() -> Result<()> {
+    let cwd = std::env::current_dir()
+        .map_err(|e| ralphlike::RalphError::io(PathBuf::from("<cwd>"), e))?;
+    let report = starter::seed(&cwd)?;
+    if report.anything_created() {
+        println!(
+            "evo: scaffolded pipeline.yaml + {} stage files into {}",
+            report.stage_files_created,
+            cwd.display()
+        );
+        println!("Edit them to customize. evo will pick up these files automatically.");
+    } else {
+        println!("evo: nothing to do — pipeline.yaml and stages/ already present in {}",
+            cwd.display());
+    }
+    Ok(())
 }
 
 fn resolve_requirement(
@@ -119,33 +171,6 @@ fn resolve_requirement(
         return Ok(Some(text));
     }
     read_stdin_if_piped()
-}
-
-/// If the pipeline path the user gave us is the default `./pipeline.yaml`
-/// AND that file is missing, drop the embedded starter (pipeline.yaml +
-/// stages/) into the cwd so first-time use just works. We only seed when
-/// the path is a relative `pipeline.yaml` so an explicit `--pipeline /abs/path`
-/// failing still surfaces as an error rather than silently writing to cwd.
-fn seed_if_missing(pipeline_path: &Path) -> Result<()> {
-    let is_default = pipeline_path == Path::new("pipeline.yaml");
-    if !is_default || pipeline_path.exists() {
-        return Ok(());
-    }
-    let cwd = std::env::current_dir()
-        .map_err(|e| ralphlike::RalphError::io(PathBuf::from("<cwd>"), e))?;
-    if !starter::needs_seed(&cwd) {
-        return Ok(());
-    }
-    let report = starter::seed(&cwd)?;
-    if report.anything_created() {
-        eprintln!(
-            "evo: seeded starter into {} (pipeline.yaml + {} stage files). \
-             Edit them to customize.",
-            cwd.display(),
-            report.stage_files_created
-        );
-    }
-    Ok(())
 }
 
 /// Read all of stdin when it isn't a TTY (i.e. something is piped in).
@@ -167,11 +192,15 @@ fn read_stdin_if_piped() -> Result<Option<String>> {
     }
 }
 
-fn report_outcome(outcome: &pipeline::RunOutcome) {
+fn report_outcome(run_id: &str, outcome: &pipeline::RunOutcome) {
     use pipeline::RunOutcome::*;
     match outcome {
-        Completed => println!("evo: pipeline completed"),
-        Aborted(why) => eprintln!("evo: aborted — {why}"),
-        Escalated(why) => eprintln!("evo: escalated to human — {why}"),
+        Completed => println!("evo: pipeline completed (run_id={run_id})"),
+        Aborted(why) => eprintln!(
+            "evo: aborted - {why}\nrun_id: {run_id} (resume: evo resume {run_id})"
+        ),
+        Escalated(why) => eprintln!(
+            "evo: escalated to human - {why}\nrun_id: {run_id} (resume: evo resume {run_id})"
+        ),
     }
 }

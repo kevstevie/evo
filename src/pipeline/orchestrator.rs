@@ -3,7 +3,8 @@ use crate::config::PipelineConfig;
 use crate::error::{RalphError, Result};
 use crate::gate;
 use crate::io::write_text_creating_parents;
-use crate::runner::ClaudeRunner;
+use crate::mcp::Pool as McpPool;
+use crate::runner::{ClaudeRunner, PrewarmPool};
 use crate::stage::Stage;
 use crate::state::feedback::{self, FeedbackEntry};
 use crate::state::{RunState, StageStatus, StateStore};
@@ -39,8 +40,11 @@ pub enum RunOutcome {
     Escalated(String),
 }
 
-/// Drive the pipeline to completion.
-pub fn run(inputs: RunInputs) -> Result<RunOutcome> {
+/// Drive the pipeline to completion. Returns `(run_id, outcome)` so callers
+/// can surface the id alongside escalation/abort messages — the user needs
+/// it to `evo resume`. The run id is also registered with the signal-handler
+/// registry so a SIGINT/SIGTERM/SIGHUP path prints it before exiting.
+pub fn run(inputs: RunInputs) -> Result<(String, RunOutcome)> {
     let RunInputs {
         pipeline,
         stages,
@@ -53,6 +57,13 @@ pub fn run(inputs: RunInputs) -> Result<RunOutcome> {
     let (mut state, run_dir) = init_run_state(&pipeline, resume_run_id)?;
     let state_store = StateStore::new(run_dir.join("state.json"));
     let tracer = Tracer::open(run_dir.join("trace.jsonl"))?;
+
+    // Register run_id ASAP so a signal arriving even before the run loop
+    // starts still surfaces the right id to the user. The guard's Drop
+    // unregisters on every exit path — Ok, Err, or panic — so subsequent
+    // `evo run`s and inter-run Ctrl-C don't see a stale id.
+    crate::mcp::set_active_run_id(&state.run_id);
+    let _run_id_guard = ActiveRunIdGuard;
 
     let workspace = run_dir.join("workspace");
     let branch = format!("evo/{}", state.run_id);
@@ -73,16 +84,31 @@ pub fn run(inputs: RunInputs) -> Result<RunOutcome> {
     })?;
 
     let runner = ClaudeRunner::discover()?;
-    let mut ctx = RunContext {
-        stages: &stages,
-        runner: &runner,
-        workspace: workspace.clone(),
-        run_dir: run_dir.clone(),
-        state: &mut state,
-        store: &state_store,
-        tracer: &tracer,
+
+    // Spawn the run-scoped MCP pool (e.g. one persistent serena daemon all
+    // stages share). Drop kills daemons on every exit path — completed,
+    // aborted, escalated, or panic. Empty pool is a no-op.
+    let mcp_pool = McpPool::start(&pipeline.mcp_pool, &workspace, &run_dir)?;
+
+    // Scope ctx so it (and its prewarm pool, which holds borrowed pipes to
+    // child CLIs) is fully dropped before we reach back into `state` for
+    // the run-finished bookkeeping. mcp_pool drops at end-of-function,
+    // strictly after ctx — so prewarms always die before their MCP backend.
+    let outcome = {
+        let mut ctx = RunContext {
+            stages: &stages,
+            runner: &runner,
+            workspace: workspace.clone(),
+            run_dir: run_dir.clone(),
+            state: &mut state,
+            store: &state_store,
+            tracer: &tracer,
+            mcp_config_path: mcp_pool.config_path().map(Path::to_path_buf),
+            prewarms: PrewarmPool::new(),
+            prewarm_enabled: pipeline.prewarm,
+        };
+        run_loop(&mut ctx)?
     };
-    let outcome = run_loop(&mut ctx)?;
 
     tracer.emit(TraceEvent::RunFinished {
         run_id: state.run_id.clone(),
@@ -107,12 +133,23 @@ pub fn run(inputs: RunInputs) -> Result<RunOutcome> {
     if matches!(outcome, RunOutcome::Completed) {
         if let Some(wt) = worktree.as_ref() {
             if let Err(e) = wt.merge_into_source() {
-                eprintln!("evo: warning: auto-merge skipped — {e}");
+                eprintln!("evo: warning: auto-merge skipped - {e}");
             }
         }
     }
 
-    Ok(outcome)
+    Ok((state.run_id, outcome))
+}
+
+/// RAII guard that clears the active-run id from the signal-handler
+/// registry on Drop. Used so that error paths and panics within `run()`
+/// don't leave a stale id that a later signal would surface.
+struct ActiveRunIdGuard;
+
+impl Drop for ActiveRunIdGuard {
+    fn drop(&mut self) {
+        crate::mcp::clear_active_run_id();
+    }
 }
 
 fn init_run_state(
@@ -142,6 +179,15 @@ struct RunContext<'a> {
     state: &'a mut RunState,
     store: &'a StateStore,
     tracer: &'a Tracer,
+    /// When the run-scoped MCP pool is active, every stage CLI invocation
+    /// must be told to use *this* config (and ignore user-global MCP) so all
+    /// stages hit the same warm daemons. None = inherit per-stage / global.
+    mcp_config_path: Option<PathBuf>,
+    /// Pre-spawned claude CLIs for predicted next/retry stages, hiding
+    /// per-stage bootstrap cost behind the previous stage's invocation.
+    /// Drops kill all remaining prewarms.
+    prewarms: PrewarmPool,
+    prewarm_enabled: bool,
 }
 
 fn run_loop(ctx: &mut RunContext<'_>) -> Result<RunOutcome> {
@@ -174,7 +220,25 @@ fn run_loop(ctx: &mut RunContext<'_>) -> Result<RunOutcome> {
         })?;
 
         let extra_ctx = build_retry_context(&ctx.run_dir, &stage.id)?;
-        let invocation = ctx.runner.invoke(stage, &ctx.workspace, extra_ctx.as_deref())?;
+        // (1) Pick up a prewarm matching this stage if a previous iteration
+        //     scheduled one. (2) Schedule prewarms for *this* stage's likely
+        //     next/retry targets so they bootstrap during the upcoming
+        //     blocking invoke.
+        let prewarmed = if ctx.prewarm_enabled {
+            ctx.prewarms.take(&stage.id)
+        } else {
+            None
+        };
+        if ctx.prewarm_enabled {
+            schedule_prewarms_for(ctx, stage, attempt);
+        }
+        let invocation = ctx.runner.invoke(
+            stage,
+            &ctx.workspace,
+            extra_ctx.as_deref(),
+            ctx.mcp_config_path.as_deref(),
+            prewarmed,
+        )?;
 
         if !invocation.success() {
             let err = format!("claude exited {} (stderr streamed live)", invocation.exit_code);
@@ -358,10 +422,119 @@ fn build_retry_context(run_dir: &Path, stage_id: &str) -> Result<Option<String>>
     Ok(Some(s))
 }
 
+/// Spawn prewarms for the stages this `stage` is most likely to transition
+/// to. Always: the next-on-pass stage (mirrors `decide_next_index_after_pass`
+/// without mutating). Adaptively: same-stage retry, but only on attempt 2+
+/// — the first attempt's success rate is high enough that paying for an
+/// idle CLI just to "maybe retry" is wasted memory.
+///
+/// Spawn errors are logged and swallowed: prewarming is a perf optimization
+/// and a failure here must not break the run. The orchestrator falls back
+/// to a fresh spawn at use time.
+///
+/// Stages with non-empty `inline_artifacts` are skipped because their
+/// system prompt depends on workspace content the *current* stage may not
+/// have produced yet — a prewarm baked in now would carry stale or absent
+/// artifact bytes.
+fn schedule_prewarms_for(ctx: &mut RunContext<'_>, stage: &Stage, attempt: u32) {
+    let workspace = ctx.workspace.clone();
+    let mcp_cfg = ctx.mcp_config_path.clone();
+
+    if let Some(next_idx) = predict_next_on_pass(ctx, stage) {
+        let next_stage = &ctx.stages[next_idx];
+        if can_prewarm(next_stage) && !ctx.prewarms.contains(&next_stage.id) {
+            match ctx
+                .runner
+                .prewarm_spawn(next_stage, &workspace, mcp_cfg.as_deref())
+            {
+                Ok(p) => {
+                    let _ = ctx.prewarms.insert(p);
+                }
+                Err(e) => eprintln!(
+                    "evo: prewarm spawn for '{}' failed (continuing without): {e}",
+                    next_stage.id
+                ),
+            }
+        }
+    }
+
+    if attempt >= 2 && can_prewarm(stage) && !ctx.prewarms.contains(&stage.id) {
+        match ctx
+            .runner
+            .prewarm_spawn(stage, &workspace, mcp_cfg.as_deref())
+        {
+            Ok(p) => {
+                let _ = ctx.prewarms.insert(p);
+            }
+            Err(e) => eprintln!(
+                "evo: retry prewarm spawn for '{}' failed (continuing without): {e}",
+                stage.id
+            ),
+        }
+    }
+}
+
+/// Pure prediction of the next stage index when `stage`'s gate would pass,
+/// given the current loop_iteration. Mirror of `decide_next_index_after_pass`'s
+/// branch logic, with no state mutation. Returns None when "next" is past
+/// the pipeline's end. Self-loop_back (`lb.to == stage.id`) is supported —
+/// the lookup just finds the same index.
+fn predict_next_on_pass(ctx: &RunContext<'_>, stage: &Stage) -> Option<usize> {
+    let prior = ctx
+        .state
+        .stages
+        .get(&stage.id)
+        .map(|r| r.loop_iteration)
+        .unwrap_or(0);
+    predict_next_index(ctx.stages, ctx.state.current_stage_index, stage, prior)
+}
+
+/// Pure version of `predict_next_on_pass` extracted for unit testing. No
+/// RunContext, no state mutation. Returns:
+/// - linear stage (no loop_back): the next index, or None at end-of-pipeline
+/// - loop_back stage with iterations remaining: the loop_back target's index
+/// - loop_back stage at final iteration: next index (or None at end)
+fn predict_next_index(
+    stages: &[Stage],
+    current_idx: usize,
+    stage: &Stage,
+    prior_iteration: u32,
+) -> Option<usize> {
+    let next_default = current_idx + 1;
+    let next_default_opt = if next_default < stages.len() {
+        Some(next_default)
+    } else {
+        None
+    };
+
+    let Some(lb) = stage.loop_back.as_ref() else {
+        return next_default_opt;
+    };
+    if matches!(
+        decide_after_pass(prior_iteration, lb.max_iterations),
+        LoopAction::Advance
+    ) {
+        return next_default_opt;
+    }
+    stages.iter().position(|s| s.id == lb.to)
+}
+
+/// A prewarmed stage's system_prompt is captured at spawn time. Stages whose
+/// system_prompt depends on dynamic workspace content (`inline_artifacts`)
+/// must not be prewarmed — the predicted artifact bytes would be wrong by
+/// the time the stage runs.
+fn can_prewarm(stage: &Stage) -> bool {
+    stage.inline_artifacts.is_empty()
+}
+
 fn rollback(ctx: &mut RunContext<'_>, from_id: &str) -> Result<bool> {
     if ctx.state.current_stage_index == 0 {
         return Ok(false);
     }
+    // Every prewarm we hold targets a *future* stage from the old position;
+    // after a rollback those predictions are stale and the warm CLIs are
+    // dead weight. Clear the pool so subsequent iterations spawn fresh.
+    ctx.prewarms.clear();
     ctx.state.current_stage_index -= 1;
     ctx.state.touch();
 
@@ -387,4 +560,117 @@ fn rollback(ctx: &mut RunContext<'_>, from_id: &str) -> Result<bool> {
         at: Utc::now(),
     })?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{FailurePolicy, StageLoopBack};
+    use std::path::PathBuf;
+
+    fn stage(id: &str, loop_back: Option<StageLoopBack>) -> Stage {
+        Stage {
+            id: id.into(),
+            dir: PathBuf::from("/tmp"),
+            system_prompt: String::new(),
+            user_prompt: String::new(),
+            model: "sonnet".into(),
+            max_retries: 3,
+            failure_policy: FailurePolicy::RetryThenRollback,
+            allowed_tools: vec![],
+            disallowed_tools: vec![],
+            permission_mode: None,
+            required_artifacts: vec![],
+            inline_artifacts: vec![],
+            gate_script: None,
+            mcp_config: None,
+            loop_back,
+        }
+    }
+
+    #[test]
+    fn predict_advances_when_no_loop_back() {
+        let stages = vec![stage("a", None), stage("b", None), stage("c", None)];
+        assert_eq!(predict_next_index(&stages, 0, &stages[0], 0), Some(1));
+        assert_eq!(predict_next_index(&stages, 1, &stages[1], 0), Some(2));
+        // Last stage → past end.
+        assert_eq!(predict_next_index(&stages, 2, &stages[2], 0), None);
+    }
+
+    #[test]
+    fn predict_self_loop_back_iterates_then_advances() {
+        // One-stage pipeline where the only stage loops back to itself.
+        // Mirrors the consolidated review_fix design.
+        let s = stage(
+            "review_fix",
+            Some(StageLoopBack {
+                to: "review_fix".into(),
+                max_iterations: 3,
+            }),
+        );
+        let stages = vec![s.clone()];
+
+        // prior=0 → upcoming is iter #1 < max → loop back to self.
+        assert_eq!(
+            predict_next_index(&stages, 0, &stages[0], 0),
+            Some(0),
+            "first pass should loop back to self"
+        );
+        // prior=1 → upcoming is iter #2 < max → loop back to self.
+        assert_eq!(
+            predict_next_index(&stages, 0, &stages[0], 1),
+            Some(0),
+            "second pass should loop back to self"
+        );
+        // prior=2 → upcoming is iter #3 == max → advance past end.
+        assert_eq!(
+            predict_next_index(&stages, 0, &stages[0], 2),
+            None,
+            "third pass completes the loop and advances past end-of-pipeline"
+        );
+    }
+
+    #[test]
+    fn predict_self_loop_back_in_multi_stage_pipeline() {
+        // review_fix sits at index 5 with self-loop; advancing means index 6
+        // (past end) for a 6-stage pipeline.
+        let stages = vec![
+            stage("requirement", None),
+            stage("spec", None),
+            stage("plan", None),
+            stage("test", None),
+            stage("implement", None),
+            stage(
+                "review_fix",
+                Some(StageLoopBack {
+                    to: "review_fix".into(),
+                    max_iterations: 3,
+                }),
+            ),
+        ];
+        // Mid-loop: stays on index 5.
+        assert_eq!(predict_next_index(&stages, 5, &stages[5], 1), Some(5));
+        // Final iter: advance past end.
+        assert_eq!(predict_next_index(&stages, 5, &stages[5], 2), None);
+    }
+
+    #[test]
+    fn predict_loop_back_to_other_stage_still_works() {
+        // Backward compat: the old review/fix shape (fix loops back to
+        // review) must still resolve correctly.
+        let stages = vec![
+            stage("review", None),
+            stage(
+                "fix",
+                Some(StageLoopBack {
+                    to: "review".into(),
+                    max_iterations: 3,
+                }),
+            ),
+        ];
+        // mid-loop on fix → jump back to review at index 0.
+        assert_eq!(predict_next_index(&stages, 1, &stages[1], 1), Some(0));
+        // final iter on fix → advance past end.
+        assert_eq!(predict_next_index(&stages, 1, &stages[1], 2), None);
+    }
 }
