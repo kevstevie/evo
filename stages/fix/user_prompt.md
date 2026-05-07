@@ -1,1 +1,0 @@
-Read the latest `artifacts/review.md` and patch the issues the reviewer raised. Write `artifacts/fix_log.md` summarizing what changed. The harness will commit the result; the pre-commit hook runs build/test/lint.

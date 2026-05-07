@@ -1,0 +1,31 @@
+id: review_fix
+description: "Single stage that runs a review subagent then a fix subagent. Loops to itself a fixed number of iterations to converge."
+model: opus
+max_retries: 3
+failure_policy: retry_then_rollback
+allowed_tools:
+  - Task
+  - Read
+  - Write
+  - Edit
+  - Glob
+  - Grep
+  - Bash
+  - mcp__serena
+required_artifacts:
+  - artifacts/review.md
+  - artifacts/fix_log.md
+gate_script: gate.sh
+loop_back:
+  to: review_fix
+  max_iterations: 3
+
+# Subagent types the parent will pass to the Task tool. Defaults to
+# `general-purpose` because that subagent type is bundled with every Claude
+# Code install. Override to a specialized agent (e.g. `code-reviewer`,
+# `implementer`, `security-reviewer`) when your environment has it — those
+# agents ship pre-tuned system prompts and tool sets that beat hand-rolled
+# inline instructions. Edit after `evo init` to take effect.
+template_vars:
+  review_subagent: general-purpose
+  fix_subagent: general-purpose

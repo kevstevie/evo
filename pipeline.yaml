@@ -1,16 +1,18 @@
-name: standard-7-stage
+name: standard-6-stage
 description: |
-  Default pipeline: requirement → spec → plan → test → implement → review → fix,
-  with a (review, fix) loop driven by `fix.loop_back.max_iterations` (default 3).
+  Default pipeline: requirement → spec → plan → test → implement → review_fix.
+  The review_fix stage is a single self-looping stage that orchestrates a
+  review subagent and a fix subagent per iteration, looping a fixed number
+  of times (set in stages/review_fix/stage.yaml: max_iterations, default 3).
   Each stage has a hard gate (artifact + dynamic verification).
 
-  Verification (build/test/lint) runs as a git pre-commit hook on the workspace. The
-  implement and fix gates trigger a commit; a hook-rejected commit fails the gate and
-  retries the stage. See `src/worktree.rs` for hook install.
+  Verification (build/test/lint) runs as a git pre-commit hook on the workspace.
+  The implement and review_fix gates trigger a commit; a hook-rejected commit
+  fails the gate and retries the stage. See `src/worktree.rs` for hook install.
 
   Per-stage model assignments (set in stages/<id>/stage.yaml):
-    requirement, spec, plan, review → opus  (deep thinking)
-    test, implement, fix             → sonnet (coding work)
+    requirement, spec, plan, review_fix → opus  (deep thinking / orchestration)
+    test, implement                     → sonnet (coding work)
 
 stages:
   - requirement
@@ -18,8 +20,7 @@ stages:
   - plan
   - test
   - implement
-  - review
-  - fix
+  - review_fix
 
 defaults:
   max_retries: 3
@@ -32,3 +33,55 @@ defaults:
 
 runs_dir: runs
 stages_dir: stages
+
+# Optional. Pre-spawn the next-on-pass (and, after the first attempt, retry)
+# stage's claude CLI while the current stage is running, hiding the per-stage
+# CLI bootstrap cost. Adds 1-2 idle CLI processes per stage; only worth
+# enabling alongside `mcp_pool` (otherwise each prewarm pays its own MCP
+# cold-start in parallel). Stages that declare `inline_artifacts` are skipped
+# automatically because their system_prompt depends on workspace state.
+# prewarm: true
+
+# Optional. Prepended verbatim to every stage's system prompt at load time.
+# Designed for stage-neutral content (repo conventions, gate-output rules) so
+# the same prefix appears across all stages — within the prompt cache's 5-min
+# TTL, that prefix can hit on stage-to-stage transitions. Stage-specific
+# instructions belong in stages/<id>/system_prompt.md, NOT here.
+# common_preamble: |
+#   You are running inside ralphlike's pipeline. Output strictly follows the
+#   stage's required artifact format. Don't ask clarifying questions; act on
+#   the artifacts in `artifacts/`.
+
+# Optional. MCP servers spawned once per run as long-lived daemons; every
+# stage's claude CLI invocation connects to these instead of paying its own
+# cold-start. Strongly recommended for LSP-backed servers like serena where
+# indexing dominates per-stage startup.
+#
+# Placeholders: {port} (evo-allocated free port), {workspace} (run worktree).
+# When set, evo also adds `--strict-mcp-config` so the user's global MCP
+# (Gmail/Calendar/...) doesn't bleed into stage runs.
+#
+# mcp_pool:
+#   - name: serena
+#     command:
+#       - uv
+#       - run
+#       - --directory
+#       - /absolute/path/to/serena   # adjust to your install
+#       - serena
+#       - start-mcp-server
+#       - --transport
+#       - streamable-http
+#       - --host
+#       - 127.0.0.1
+#       - --port
+#       - "{port}"
+#       - --project
+#       - "{workspace}"
+#       - --enable-web-dashboard
+#       - "False"
+#       - --open-web-dashboard
+#       - "False"
+#     url: "http://127.0.0.1:{port}/mcp"
+#     transport: http
+#     ready_timeout_ms: 30000
